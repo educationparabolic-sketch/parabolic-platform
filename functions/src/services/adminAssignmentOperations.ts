@@ -2,6 +2,7 @@ import {issueProctoringPolicy, readProctoringRequirements, ExamProctoringError} 
 import {closeRuntimeOwnership, INTERNAL_SUBMISSION_AUTHORITY} from "./examRuntimeOwnership";
 /* eslint-disable require-jsdoc */
 import {createHash} from "node:crypto";
+import {buildConsumerCommunicationDocument} from "./consumerCommunications";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
 import {adminSettingsService} from "./adminSettings";
 import {submissionService} from "./submission";
@@ -1023,7 +1024,7 @@ export class AdminAssignmentOperationsService {
         ).slice(0, 40)}`;
         transaction.create(
           this.dependencies.firestore.collection(EMAIL_QUEUE_COLLECTION).doc(jobId),
-          {
+          buildConsumerCommunicationDocument({
             createdAt: now,
             instituteId: request.instituteId,
             payload: {
@@ -1043,7 +1044,10 @@ export class AdminAssignmentOperationsService {
             status: "pending",
             subject: ASSIGNMENT_NOTIFICATION_TEMPLATE,
             templateType: ASSIGNMENT_NOTIFICATION_TEMPLATE,
-          },
+          }, {
+            actorId: request.actorId, actorRole: request.actorRole, auditId: authority.auditId,
+            commandId: null, fingerprint: authority.requestFingerprint, producer: "assignment", revision: revision + 1,
+          }),
         );
       });
       transaction.update(runReference, {

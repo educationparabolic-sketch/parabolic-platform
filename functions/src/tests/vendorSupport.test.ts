@@ -1,3 +1,6 @@
+import {registerSupportAuthorityTests, seedSupportAccount, removeSupportUser}
+  from "./helpers/supportCommunicationAuthority";
+import {registerLegacyRecoveryTests} from "./helpers/legacyCommunicationRecovery";
 /* eslint-disable max-len */
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -10,6 +13,7 @@ import {SupportNotificationService} from "../services/supportNotifications";
 import {AdminSupportValidationError} from "../types/adminSupport";
 import {getFirebaseAdminApp, getFirestore} from "../utils/firebaseAdmin";
 
+process.env.FIREBASE_AUTH_EMULATOR_HOST ??= "127.0.0.1:9099";
 process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
 process.env.FIREBASE_STORAGE_EMULATOR_HOST ??= "127.0.0.1:9199";
 process.env.GCLOUD_PROJECT ??= "demo-parabolic-test";
@@ -18,6 +22,8 @@ process.env.SUPPORT_ATTACHMENTS_BUCKET ??= `${process.env.GCLOUD_PROJECT}.appspo
 process.env.SUPPORT_NOTIFICATION_EMAIL ??= "support-operations@parabolic.test";
 
 const firestore = getFirestore();
+registerLegacyRecoveryTests(firestore, "support");
+registerSupportAuthorityTests(firestore);
 const bucket = getFirebaseAdminApp().storage().bucket(process.env.SUPPORT_ATTACHMENTS_BUCKET);
 
 const clock = (() => {
@@ -55,6 +61,7 @@ const cleanup = async (instituteId: string): Promise<void> => {
   const instituteHash = createHash("sha256").update(instituteId).digest("hex").slice(0, 40);
   await bucket.deleteFiles({prefix: `institutes/${instituteHash}/support-attachments/`});
   const institute = firestore.doc(root);
+  await institute.collection("license").doc("current").delete();
   if ((await institute.get()).exists) await institute.delete();
 };
 
@@ -71,6 +78,7 @@ const seed = async (instituteId: string): Promise<void> => {
       },
     },
   });
+  await seedSupportAccount(firestore, instituteId, "admin_vendor_flow", `${instituteId}@institute.test`);
 };
 
 const png = () => {
@@ -114,6 +122,16 @@ const createService = (provider?: {send: () => Promise<{providerMessageId?: stri
     }),
   };
 };
+
+test.before(async () => {
+  const auth = getFirebaseAdminApp().auth();
+  for (const uid of ["vendor_operator_actor", "vendor_operator_assigned"]) {
+    await auth.createUser({uid, email: `${uid}@parabolic.test`}); await auth.setCustomUserClaims(uid, {role: "vendor"});
+  }
+});
+test.after(async () => {
+  for (const uid of ["vendor_operator_actor", "vendor_operator_assigned", "admin_vendor_flow"]) await removeSupportUser(uid);
+});
 
 test("Vendor support queue, commands, dual audit, download, replay, and redacted delivery are authoritative", async () => {
   const instituteId = "inst_vendor_support_flow";
@@ -215,6 +233,10 @@ test("Vendor support queue, commands, dual audit, download, replay, and redacted
   assert.equal(await notifications.processNotification(reply.notification.notificationId as string), true);
   const delivered = await firestore.doc(`emailQueue/${reply.notification.notificationId}`).get();
   assert.equal(delivered.get("status"), "sent");
+  assert.equal(delivered.get("deliveryState"), "accepted");
+  assert.equal(delivered.get("acceptedAt").toMillis(), delivered.get("sentAt").toMillis());
+  assert.equal(delivered.get("deliveredAt"), undefined);
+  assert.equal(await notifications.processNotification(reply.notification.notificationId as string), false);
   assert.equal(typeof delivered.get("providerMessageIdHash"), "string");
 
   await assert.rejects(

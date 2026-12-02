@@ -1,3 +1,4 @@
+import {buildConsumerCommunicationDocument} from "./consumerCommunications";
 /* eslint-disable max-len, require-jsdoc */
 import {Timestamp} from "firebase-admin/firestore";
 import type {
@@ -594,7 +595,7 @@ export class VendorInvoicesService {
         recipientClass: "institute_billing_contact",
         replayed: false,
       };
-      transaction.create(this.dependencies.firestore.collection(EMAIL_QUEUE).doc(deliveryId), {
+      transaction.create(this.dependencies.firestore.collection(EMAIL_QUEUE).doc(deliveryId), buildConsumerCommunicationDocument({
         createdAt: Timestamp.fromDate(now),
         instituteId: resolved.instituteId,
         payload: {
@@ -610,7 +611,10 @@ export class VendorInvoicesService {
         subject: normalized.action === "resend_invoice" ?
           "Invoice available" : "Payment reminder",
         templateType: `commercial_${normalized.action}`,
-      });
+      }, {
+        actorId: resolved.actorId, actorRole: "vendor", auditId: authority.auditEventId,
+        commandId: authority.commandId, fingerprint: authority.fingerprint, producer: "invoice", revision: current.revision,
+      }));
       transaction.create(references.invoice.collection(COMMUNICATIONS).doc(deliveryId), {
         action: normalized.action,
         createdAt: Timestamp.fromDate(now),

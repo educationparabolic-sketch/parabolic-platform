@@ -13,6 +13,7 @@ interface MockRequestOverrides {
 export interface MockResponse {
   headers: Record<string, string>;
   set: (name: string, value: string) => MockResponse;
+  vary: (name: string) => MockResponse;
   body: unknown;
   json: (value: unknown) => MockResponse;
   status: (statusCode: number) => MockResponse;
@@ -24,6 +25,12 @@ export const createMockResponse = (): MockResponse => {
     headers: {},
     set(name, value) {
       response.headers[name.toLowerCase()] = value;
+      return response;
+    },
+    vary(name) {
+      const fields = new Set((this.headers.vary ?? "").split(",").filter(Boolean));
+      fields.add(name);
+      this.headers.vary = [...fields].join(", ");
       return response;
     },
     body: undefined,

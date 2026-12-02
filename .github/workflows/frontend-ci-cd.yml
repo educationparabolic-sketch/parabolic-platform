@@ -110,6 +110,18 @@ on:
         required: true
         default: false
         type: boolean
+      deployment_scope:
+        description: "Staging deployment scope"
+        required: true
+        type: choice
+        default: workers
+        options:
+          - workers
+          - full
+      worker_revision:
+        description: "Full reviewed commit SHA for a workers deployment"
+        required: false
+        type: string
       staging_project_id:
         description: "Confirm the dedicated staging Firebase project ID"
         required: true
@@ -247,10 +259,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -332,7 +344,9 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref_name == 'staging' &&
       inputs.deploy_staging == true &&
-      inputs.staging_project_id == 'parabolic-dev'
+      inputs.staging_project_id == 'parabolic-dev' &&
+      (inputs.deployment_scope == 'full' ||
+       (inputs.deployment_scope == 'workers' && inputs.worker_revision == github.sha))
     concurrency:
       group: staging-deploy-parabolic-dev
       cancel-in-progress: false
@@ -376,16 +390,19 @@ jobs:
       CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
       QUESTION_ASSETS_BUCKET: ${{ vars.QUESTION_ASSETS_BUCKET }}
       REPORTS_BUCKET: ${{ vars.REPORTS_BUCKET }}
+      SUPPORT_ATTACHMENTS_BUCKET: ${{ vars.SUPPORT_ATTACHMENTS_BUCKET }}
+      SUPPORT_NOTIFICATION_EMAIL: ${{ vars.SUPPORT_NOTIFICATION_EMAIL }}
+      EMAIL_FROM_ADDRESS: ${{ vars.EMAIL_FROM_ADDRESS }}
       RELEASE_ID: "gha-${{ github.run_id }}-${{ github.run_attempt }}"
       RELEASE_COMMIT_SHA: "${{ github.sha }}"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: |
             apps/admin/package-lock.json
@@ -464,27 +481,54 @@ jobs:
           echo "Staging Hosting targets: portal=${FIREBASE_SITE_PORTAL}, exam=${FIREBASE_SITE_EXAM}, vendor=${FIREBASE_SITE_VENDOR}"
           firebase target --project "${FIREBASE_PROJECT_ID}" --token "${FIREBASE_TOKEN}"
 
+      - name: Verify staging worker configuration
+        run: node scripts/frontend-cicd/verify-staging-worker-readiness.mjs --configuration
+
+      - name: Deploy staging Firestore indexes
+        if: inputs.deployment_scope == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          firebase deploy --project "${FIREBASE_PROJECT_ID}" --only firestore:indexes --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Firestore indexes"
+
+      - name: Wait for staging worker indexes
+        run: node scripts/frontend-cicd/verify-staging-worker-readiness.mjs --indexes
+
+      - name: Check due jobs before worker activation
+        if: inputs.deployment_scope == 'workers'
+        run: node scripts/frontend-cicd/verify-staging-worker-readiness.mjs --queue
+
       - name: Deploy staging Functions
+        env:
+          DEPLOYMENT_SCOPE: ${{ inputs.deployment_scope }}
         shell: bash
         run: |
           set -euo pipefail
           node scripts/frontend-cicd/materialize-functions-runtime-env.mjs --write
           trap 'node scripts/frontend-cicd/materialize-functions-runtime-env.mjs --remove' EXIT
-          firebase deploy --project "${FIREBASE_PROJECT_ID}" --only functions --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Functions"
+          case "${DEPLOYMENT_SCOPE}" in
+            workers) targets=functions:apiV1,functions:processEmailQueue,functions:supportAttachmentCleanupDaily ;;
+            full) targets=functions ;;
+            *) exit 1 ;;
+          esac
+          firebase deploy --project "${FIREBASE_PROJECT_ID}" --only "${targets}" --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Functions"
 
-      - name: Deploy staging Firestore rules and indexes
+      - name: Deploy staging Firestore rules
+        if: inputs.deployment_scope == 'full'
         shell: bash
         run: |
           set -euo pipefail
-          firebase deploy --project "${FIREBASE_PROJECT_ID}" --only firestore --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Firestore"
+          firebase deploy --project "${FIREBASE_PROJECT_ID}" --only firestore:rules --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Firestore"
 
       - name: Deploy staging Hosting bundles
+        if: inputs.deployment_scope == 'full'
         shell: bash
         run: |
           set -euo pipefail
           firebase deploy --config .firebase-security-release.json --project "${FIREBASE_PROJECT_ID}" --only hosting:portal,hosting:exam,hosting:vendor --non-interactive --token "${FIREBASE_TOKEN}" --message "${RELEASE_ID} staging Hosting"
 
       - name: Run post-deploy staging smoke
+        if: inputs.deployment_scope == 'full'
         env:
           FIREBASE_TOKEN: ""
         run: npm run smoke:staging

@@ -20,6 +20,9 @@ export const FUNCTIONS_RUNTIME_KEYS = Object.freeze([
   "CDN_BASE_URL",
   "QUESTION_ASSETS_BUCKET",
   "REPORTS_BUCKET",
+  "SUPPORT_ATTACHMENTS_BUCKET",
+  "SUPPORT_NOTIFICATION_EMAIL",
+  "EMAIL_FROM_ADDRESS",
   "RELEASE_ID",
   "RELEASE_COMMIT_SHA",
   "RELEASE_BUILT_AT",
@@ -67,9 +70,19 @@ export function renderFunctionsRuntimeEnvironment(input = process.env) {
     );
   }
 
-  return `${FUNCTIONS_RUNTIME_KEYS.map((key) => `${key}=${normalizeValue(input, key)}`).join(
-    "\n",
-  )}\n`;
+  const values = Object.fromEntries(FUNCTIONS_RUNTIME_KEYS.map((key) => [key, normalizeValue(input, key)]));
+  const bucket = values.SUPPORT_ATTACHMENTS_BUCKET;
+  const sharedBuckets = [values.QUESTION_ASSETS_BUCKET, values.REPORTS_BUCKET, input.VITE_FIREBASE_STORAGE_BUCKET?.trim(),
+    `${build.projectId}.appspot.com`, `${build.projectId}.firebasestorage.app`];
+  if (!/^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/u.test(bucket) || sharedBuckets.includes(bucket)) {
+    throw new FunctionsRuntimeEnvironmentError("SUPPORT_ATTACHMENTS_BUCKET must be a dedicated bare bucket name");
+  }
+  for (const key of ["SUPPORT_NOTIFICATION_EMAIL", "EMAIL_FROM_ADDRESS"]) {
+    if (!/^[^\s@#"']+@[^\s@#"']+\.[^\s@#"']+$/u.test(values[key])) {
+      throw new FunctionsRuntimeEnvironmentError(`${key} must be a single email address`);
+    }
+  }
+  return `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`;
 }
 
 async function pathExists(path) {
@@ -119,14 +132,17 @@ export async function removeFunctionsRuntimeEnvironment() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const action = process.argv[2];
-  if (process.argv.length !== 3 || (action !== "--write" && action !== "--remove")) {
+  if (process.argv.length !== 3 || !["--validate", "--write", "--remove"].includes(action)) {
     console.error(
-      "Usage: node scripts/frontend-cicd/materialize-functions-runtime-env.mjs --write|--remove",
+      "Usage: node scripts/frontend-cicd/materialize-functions-runtime-env.mjs --validate|--write|--remove",
     );
     process.exitCode = 2;
   } else {
     try {
-      if (action === "--write") {
+      if (action === "--validate") {
+        renderFunctionsRuntimeEnvironment();
+        console.log("Validated staging Functions runtime settings.");
+      } else if (action === "--write") {
         await writeFunctionsRuntimeEnvironment();
         console.log("Generated the staging Functions runtime environment.");
       } else {

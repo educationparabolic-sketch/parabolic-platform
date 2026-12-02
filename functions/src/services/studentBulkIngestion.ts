@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {buildConsumerCommunicationDocument} from "./consumerCommunications";
 import {Timestamp} from "firebase-admin/firestore";
 import {createLogger} from "./logging";
 import {getFirebaseAdminApp, getFirestore} from "../utils/firebaseAdmin";
@@ -991,7 +992,7 @@ export class StudentBulkIngestionService {
       });
 
       emailJobs.forEach((emailJob) => {
-        transaction.create(emailJob.reference, {
+        transaction.create(emailJob.reference, buildConsumerCommunicationDocument({
           createdAt: timestamp,
           instituteId: request.instituteId,
           payload: {
@@ -1005,7 +1006,10 @@ export class StudentBulkIngestionService {
           status: "pending",
           subject: STUDENT_ONBOARDING_TEMPLATE,
           templateType: STUDENT_ONBOARDING_TEMPLATE,
-        });
+        }, {
+          actorId: request.actorId, actorRole: request.actorRole, auditId: authority.auditId,
+          commandId: null, fingerprint: authority.fingerprint, producer: "student_import", revision: null,
+        }));
       });
       const result: StudentBulkIngestionResult = {
         ...proposedResult,

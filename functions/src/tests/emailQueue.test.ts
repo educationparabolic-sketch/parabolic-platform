@@ -3,6 +3,7 @@ import test from "node:test";
 import * as gcpMetadata from "gcp-metadata";
 import {getFirebaseAdminApp, getFirestore} from "../utils/firebaseAdmin";
 import {emailQueueService} from "../services/emailQueue";
+import {registerConsumerCommunicationTests} from "./helpers/consumerCommunications";
 import {
   buildSuccessResponse,
   createInternalEmailQueueHandler,
@@ -16,6 +17,7 @@ process.env.METADATA_SERVER_DETECTION ??= "none";
 gcpMetadata.setGCPResidency(false);
 
 const firestore = getFirestore();
+registerConsumerCommunicationTests(firestore);
 
 interface MockResponse {
   body: unknown;

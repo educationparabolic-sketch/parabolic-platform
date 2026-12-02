@@ -1,3 +1,5 @@
+import {registerVendorAuthorityTests} from "./helpers/vendorCommunicationAuthority";
+import {registerLegacyRecoveryTests} from "./helpers/legacyCommunicationRecovery";
 /* eslint-disable max-len */
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -26,6 +28,8 @@ process.env.METADATA_SERVER_DETECTION ??= "none";
 gcpMetadata.setGCPResidency(false);
 
 const firestore = getFirestore();
+registerLegacyRecoveryTests(firestore, "vendor");
+registerVendorAuthorityTests(firestore);
 const auth = getFirebaseAdminApp().auth();
 const FIXED_TIME = Timestamp.fromDate(new Date("2026-10-02T06:30:00.000Z"));
 const BASE = {actorId: "vendor_administrator_operator", actorRole: "vendor" as const};
@@ -115,7 +119,13 @@ const signIn = async (email: string, password: string): Promise<void> => {
   assert.equal(response.ok, true, await response.text());
 };
 
+test.before(async () => {
+  await auth.createUser({uid: BASE.actorId});
+  await auth.setCustomUserClaims(BASE.actorId, {role: "vendor"});
+});
+
 test.after(async () => {
+  await deleteUser(BASE.actorId);
   await getFirebaseAdminApp().delete();
 });
 
@@ -198,12 +208,19 @@ test("initial invitation is redacted, replayable, Auth-accepted, and atomically 
   assert.match(messages[0]?.text ?? "", /oobCode=/);
   const deliveredJob = (await jobs.docs[0]?.ref.get())?.data() ?? {};
   assert.equal(deliveredJob.status, "sent");
+  assert.equal(deliveredJob.deliveryState, "accepted");
+  assert.equal(deliveredJob.acceptedAt.toMillis(), FIXED_TIME.toMillis());
+  assert.equal(deliveredJob.deliveredAt, undefined);
   assert.doesNotMatch(JSON.stringify(deliveredJob), /oobCode=|https?:\/\/|vendor-provider-sensitive-id/);
 
   const replay = await service.executeCommand(invite);
   assert.equal(replay.replayed, true);
   assert.equal(replay.settingsRevision, 1);
-  assert.equal(replay.communication?.status, "delivered");
+  assert.equal(replay.communication?.status, "queued");
+  await jobs.docs[0]?.ref.set({...deliveredJob, deliveryState: "delivered", deliveredAt: FIXED_TIME});
+  assert.equal((await communicationService.loadReceipt(invited.communication?.communicationId as string)).status, "queued");
+  assert.equal(await communicationService.processCommunication(invited.communication?.communicationId as string), false);
+  assert.equal(messages.length, 1);
   assert.equal((await firestore.collection(`institutes/${instituteId}/auditLogs`).get()).size, 1);
   await assert.rejects(
     service.executeCommand(command(instituteId, {

@@ -1,6 +1,7 @@
 /* eslint-disable max-len, require-jsdoc */
 import {createHash, randomUUID} from "node:crypto";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
+import type {File} from "@google-cloud/storage";
 import type {
   SupportAttachmentDownloadResult,
   SupportAttachmentMediaType,
@@ -64,6 +65,8 @@ interface ObjectDeleteRequest {
   objectPath: string;
 }
 
+type StorageFileResolver = (request: ObjectDeleteRequest) => File;
+
 interface ObjectInspection {
   contentType: string | null;
   metadata: Record<string, string>;
@@ -83,6 +86,7 @@ interface SupportAttachmentDependencies {
   inspectObject: (request: ObjectDeleteRequest) => Promise<ObjectInspection | null>;
   now: () => Timestamp;
   resolveBucketName: () => string;
+  resolveStorageFile?: StorageFileResolver;
   writeObject: (request: ObjectWriteRequest) => Promise<boolean>;
 }
 
@@ -248,8 +252,9 @@ const defaultBucketName = (): string => {
 
 const defaultInspectObject = async (
   request: ObjectDeleteRequest,
+  resolveFile: StorageFileResolver,
 ): Promise<ObjectInspection | null> => {
-  const file = getFirebaseAdminApp().storage().bucket(request.bucketName).file(request.objectPath);
+  const file = resolveFile(request);
   const [exists] = await file.exists();
   if (!exists) return null;
   const [[bytes], [metadata]] = await Promise.all([file.download(), file.getMetadata()]);
@@ -264,8 +269,8 @@ const defaultInspectObject = async (
 const errorCode = (error: unknown): number | undefined =>
   isRecord(error) && typeof error.code === "number" ? error.code : undefined;
 
-const defaultWriteObject = async (request: ObjectWriteRequest): Promise<boolean> => {
-  const file = getFirebaseAdminApp().storage().bucket(request.bucketName).file(request.objectPath);
+const defaultWriteObject = async (request: ObjectWriteRequest, resolveFile: StorageFileResolver): Promise<boolean> => {
+  const file = resolveFile(request);
   try {
     await file.save(request.bytes, {
       contentType: request.mediaType,
@@ -281,7 +286,7 @@ const defaultWriteObject = async (request: ObjectWriteRequest): Promise<boolean>
     return true;
   } catch (error) {
     if (errorCode(error) !== 412) throw error;
-    const existing = await defaultInspectObject(request);
+    const existing = await defaultInspectObject(request, resolveFile);
     if (!existing || existing.contentType !== request.mediaType ||
       existing.sizeBytes !== request.bytes.length || existing.sha256 !== request.sha256 ||
       existing.metadata.attachmentFingerprint !== request.metadata.attachmentFingerprint) {
@@ -294,8 +299,8 @@ const defaultWriteObject = async (request: ObjectWriteRequest): Promise<boolean>
   }
 };
 
-const defaultDeleteObject = async (request: ObjectDeleteRequest): Promise<void> => {
-  const file = getFirebaseAdminApp().storage().bucket(request.bucketName).file(request.objectPath);
+const defaultDeleteObject = async (request: ObjectDeleteRequest, resolveFile: StorageFileResolver): Promise<void> => {
+  const file = resolveFile(request);
   try {
     await file.delete();
   } catch (error) {
@@ -303,8 +308,8 @@ const defaultDeleteObject = async (request: ObjectDeleteRequest): Promise<void> 
   }
 };
 
-const defaultGenerateDownloadUrl = async (request: DownloadUrlRequest): Promise<string> => {
-  const file = getFirebaseAdminApp().storage().bucket(request.bucketName).file(request.objectPath);
+const defaultGenerateDownloadUrl = async (request: DownloadUrlRequest, resolveFile: StorageFileResolver): Promise<string> => {
+  const file = resolveFile(request);
   const [url] = await file.getSignedUrl({
     action: "read",
     expires: request.expiresAt,
@@ -362,14 +367,16 @@ export class SupportAttachmentService {
   private readonly logger = createLogger("SupportAttachmentService");
 
   constructor(dependencies: Partial<SupportAttachmentDependencies> = {}) {
+    const resolveFile = dependencies.resolveStorageFile ?? ((request: ObjectDeleteRequest) =>
+      getFirebaseAdminApp().storage().bucket(request.bucketName).file(request.objectPath));
     this.dependencies = {
-      deleteObject: dependencies.deleteObject ?? defaultDeleteObject,
+      deleteObject: dependencies.deleteObject ?? ((request) => defaultDeleteObject(request, resolveFile)),
       firestore: dependencies.firestore ?? getFirestore(),
-      generateDownloadUrl: dependencies.generateDownloadUrl ?? defaultGenerateDownloadUrl,
-      inspectObject: dependencies.inspectObject ?? defaultInspectObject,
+      generateDownloadUrl: dependencies.generateDownloadUrl ?? ((request) => defaultGenerateDownloadUrl(request, resolveFile)),
+      inspectObject: dependencies.inspectObject ?? ((request) => defaultInspectObject(request, resolveFile)),
       now: dependencies.now ?? (() => Timestamp.now()),
       resolveBucketName: dependencies.resolveBucketName ?? defaultBucketName,
-      writeObject: dependencies.writeObject ?? defaultWriteObject,
+      writeObject: dependencies.writeObject ?? ((request) => defaultWriteObject(request, resolveFile)),
     };
   }
 

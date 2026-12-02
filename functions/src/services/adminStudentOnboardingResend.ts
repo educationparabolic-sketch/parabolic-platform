@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {Timestamp} from "firebase-admin/firestore";
 import {getFirestore} from "../utils/firebaseAdmin";
+import {buildConsumerCommunicationDocument} from "./consumerCommunications";
 import {
   AdminStudentOnboardingResendResult,
   AdminStudentOnboardingResendValidatedRequest,
@@ -140,7 +141,7 @@ export class AdminStudentOnboardingResendService {
         studentId: request.studentId,
       };
       const timestamp = Timestamp.fromDate(now);
-      transaction.create(job, {
+      transaction.create(job, buildConsumerCommunicationDocument({
         createdAt: timestamp,
         instituteId: request.instituteId,
         payload: {fullName, instituteId: request.instituteId, studentId: request.studentId},
@@ -150,7 +151,10 @@ export class AdminStudentOnboardingResendService {
         status: "pending",
         subject: STUDENT_ONBOARDING_TEMPLATE,
         templateType: STUDENT_ONBOARDING_TEMPLATE,
-      });
+      }, {
+        actorId: request.actorId, actorRole: request.actorRole, auditId,
+        commandId: null, fingerprint, producer: "student_resend", revision: null,
+      }));
       transaction.create(audit, {
         actionType: "RESEND_STUDENT_ONBOARDING",
         actorId: request.actorId,
