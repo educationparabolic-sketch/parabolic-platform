@@ -268,14 +268,22 @@ test("primary-administrator commands preserve two-stage Auth and redacted recove
     'generateEmailVerificationLink',
     'generatePasswordResetLink',
     'providerMessageIdHash',
-    'invitation_revoked',
-    'primary_authority_changed',
+    'communication_authority_changed',
+    'staff.invitationStatus === "revoked"',
+    'pending.userId !== job.targetUserId',
+    'institute.primaryAdminUserId !== job.targetUserId',
+    'currentIdentityClaims(accounts.actor.customClaims',
+    'command.receiptHash !== sha256(stable(receipt))',
+    'stable(audit) !== stable(rootAudit)',
+    'const freshAccounts = await this.currentAccounts(claimed.job)',
+    'this.authorize(transaction, reference, claimed.job, freshAccounts)',
     'MAX_RETRIES = 5',
   ]) {
     assert.ok(communication.includes(requiredBoundary), requiredBoundary);
   }
   assert.match(service, /runTransaction/u);
-  assert.match(emailQueueTrigger, /vendorAdministratorCommunicationService\.processDueCommunications\(50\)/u);
+  assert.match(emailQueueTrigger, /vendorAdministrator: vendorAdministratorCommunicationService/u);
+  assert.match(emailQueueTrigger, /workers\.vendorAdministrator\.processDueCommunications\(50\)/u);
   assert.doesNotMatch(service, /deleteUser|mark_payment_received|approve_license|invoice|subscription/u);
   assert.doesNotMatch(communication, /actionLink\s*:|password\s*:|credential\s*:/u);
 });

@@ -243,7 +243,7 @@ jobs:
 
   backend-ci:
     name: Backend Validate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CI: "true"
       NODE_ENV: "test"
