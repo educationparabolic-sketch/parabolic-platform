@@ -18,9 +18,16 @@ function capture(t) {
   t.mock.method(sink, "write", entry => entries.push(entry));
   return entries;
 }
-const error = () => Object.assign(new Error(`Bearer ${sentinel} https://private.invalid/${sentinel}?signature=${sentinel}`), {
-  name: sentinel, cause: new Error(sentinel), stack: `${sentinel}\n at ${sentinel} (/private/${sentinel}/logging.js:12:34)\n at x (https://private.invalid/${sentinel}/logging.js:1:2)`,
-});
+const error = () => {
+  const failure = Object.assign(new Error(`Bearer ${sentinel} https://private.invalid/${sentinel}?signature=${sentinel}`), {
+    name: sentinel, cause: new Error(sentinel),
+  });
+  // Supply a data property explicitly. Node 22 can retain a stack accessor after assignment.
+  Object.defineProperty(failure, "stack", {
+    value: `${sentinel}\n at ${sentinel} (/private/${sentinel}/logging.js:12:34)\n at x (https://private.invalid/${sentinel}/logging.js:1:2)`,
+  });
+  return failure;
+};
 
 test("both sinks suppress raw messages, errors/causes, innocent/sensitive metadata, bytes and credential-bearing keys", t => {
   const entries = capture(t);

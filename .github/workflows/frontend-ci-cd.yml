@@ -287,12 +287,15 @@ jobs:
           npm ci --prefix functions
 
       - name: Install Chromium and pinned Firebase CLI
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
           npm run playwright:install
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y xvfb xauth
+          if ! command -v Xvfb || ! command -v xvfb-run || ! command -v xauth; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y xvfb xauth
+          fi
           npm install --global firebase-tools@15.9.0
           java -version
           firebase --version
