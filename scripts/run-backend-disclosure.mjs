@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {stripVTControlCharacters} from "node:util";
 import {spawn, spawnSync} from "node:child_process";
 import {appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from "node:fs";
 import {resolve} from "node:path";
@@ -30,7 +31,8 @@ try {
   assert.equal(result, 0, "Local disclosure integration failed; see emulator-output.log");
   const entries = [];
   for (const line of output.split("\n")) {
-    const match = /^>\s+(\{.*\})\s*$/u.exec(line.trim()); if (!match) continue;
+    // Firebase CLI colors its worker-output marker on GitHub Actions.
+    const match = /^>\s+(\{.*\})\s*$/u.exec(stripVTControlCharacters(line).trim()); if (!match) continue;
     try { const entry = JSON.parse(match[1]); if (entry.service || entry["@type"]) entries.push(entry); } catch { /* Non-JSON CLI text is not application sink output. */ }
   }
   assert.ok(entries.length > 0, "No actual application log entries were captured");
