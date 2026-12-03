@@ -1,36 +1,21 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const workflowsDirectory = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
 const stagingWorkflowName = "frontend-ci-cd.yml";
 
-function workflowJobs(source) {
-  const jobsStart = source.indexOf("\njobs:\n");
-  assert.ok(jobsStart >= 0, "workflow must contain a jobs block");
-  const jobsSource = source.slice(jobsStart + 1);
-  const matches = [...jobsSource.matchAll(/^ {2}([a-z][a-z0-9-]*):\n/gmu)];
-
-  return new Map(
-    matches.map((match, index) => {
-      const nextMatch = matches[index + 1];
-      const start = match.index;
-      const end = nextMatch?.index ?? jobsSource.length;
-      return [match[1], jobsSource.slice(start, end)];
-    }),
-  );
-}
-
-function workflowDispatchInputs(source) {
-  const dispatchStart = source.indexOf("  workflow_dispatch:\n");
-  const permissionsStart = source.indexOf("\npermissions:\n", dispatchStart);
-  assert.ok(dispatchStart >= 0 && permissionsStart > dispatchStart);
-  const dispatch = source.slice(dispatchStart, permissionsStart);
-
-  return [...dispatch.matchAll(/^ {6}([a-z][a-z0-9_]*):\n/gmu)].map((match) => match[1]);
-}
+const yaml = createRequire(new URL("../functions/package.json", import.meta.url))("js-yaml");
+const stagingGate = [
+  "github.event_name == 'workflow_dispatch'",
+  "github.ref_name == 'staging'",
+  "inputs.deploy_staging == true",
+  "inputs.staging_project_id == 'parabolic-dev'",
+  "(inputs.deployment_scope == 'full' || (inputs.deployment_scope == 'workers' && inputs.worker_revision == github.sha))",
+].join(" && ");
 
 test("Firebase deployment remains staging-only across every workflow", async () => {
   const workflowNames = (await readdir(workflowsDirectory))
@@ -38,30 +23,39 @@ test("Firebase deployment remains staging-only across every workflow", async () 
     .sort();
   assert.ok(workflowNames.length > 0, "at least one workflow must exist");
 
-  let deploymentCommandCount = 0;
+  const deployments = [];
   for (const workflowName of workflowNames) {
     const source = await readFile(`${workflowsDirectory}/${workflowName}`, "utf8");
-    const jobs = workflowJobs(source);
-
-    for (const [jobName, job] of jobs) {
-      const jobDeploymentCount = (job.match(/\bfirebase deploy\b/gu) ?? []).length;
-      if (jobDeploymentCount === 0) {
-        continue;
-      }
-
-      deploymentCommandCount += jobDeploymentCount;
+    for (const [jobName, job] of Object.entries(yaml.load(source).jobs)) {
+      const steps = (job.steps ?? []).filter(step => /\bfirebase deploy\b/u.test(step.run ?? ""));
+      if (!steps.length) continue;
       assert.equal(workflowName, stagingWorkflowName);
       assert.equal(jobName, "staging-deploy");
-      assert.match(job, /environment:\n {6}name: staging/u);
-      assert.match(job, /github\.ref_name == 'staging'/u);
-      assert.match(job, /inputs\.deploy_staging == true/u);
-      assert.match(job, /inputs\.staging_project_id == 'parabolic-dev'/u);
-      assert.match(job, /FIREBASE_PROJECT_ID: \$\{\{ vars\.FIREBASE_PROJECT_ID \}\}/u);
-      assert.equal((job.match(/--project "\$\{FIREBASE_PROJECT_ID\}"/gu) ?? []).length, 4);
-      const deploymentPolicy = job.replace(
-        /^(\s+)NODE_ENV=production ((?:VITE_BASE_PATH=\/(?:admin|student)\/ )?npm --prefix apps\/(?:admin|student|exam|vendor) run build)$/gmu,
-        "$1$2",
-      );
+      assert.equal(job.environment.name, "staging");
+      assert.equal(job.if.trim().replace(/\s+/gu, " "), stagingGate);
+      assert.equal(job.env.FIREBASE_PROJECT_ID, "${{ vars.FIREBASE_PROJECT_ID }}");
+      assert.ok(job.steps.some(step => step.run?.includes('test "${FIREBASE_PROJECT_ID}" = "parabolic-dev"')));
+      for (const step of steps) {
+        for (const line of step.run.split("\n").filter(line => /\bfirebase deploy\b/u.test(line))) {
+          assert.deepEqual(line.match(/--project(?:=|\s+)\S+/gu), ['--project "${FIREBASE_PROJECT_ID}"']);
+          const targets = line.match(/--only\s+(\S+)/u)?.[1];
+          deployments.push([targets, step.if ?? null]);
+          if (targets === '"${targets}"') {
+            assert.equal(step.env.DEPLOYMENT_SCOPE, "${{ inputs.deployment_scope }}");
+            assert.match(step.run, /case "\$\{DEPLOYMENT_SCOPE\}" in\s+workers\) targets=functions:apiV1,functions:processEmailQueue,functions:supportAttachmentCleanupDaily ;;\s+full\) targets=functions ;;\s+\*\) exit 1 ;;\s+esac/u);
+          }
+        }
+      }
+      const deploymentPolicy = JSON.stringify({
+        ...job,
+        steps: job.steps.map(step => ({
+          ...step,
+          run: step.run?.replace(
+            /^NODE_ENV=production ((?:VITE_BASE_PATH=\/(?:admin|student)\/ )?npm --prefix apps\/(?:admin|student|exam|vendor) run build)$/gmu,
+            "$1",
+          ),
+        })),
+      });
       assert.doesNotMatch(deploymentPolicy, /\bproduction\b|github\.ref_name == 'main'/u);
     }
 
@@ -70,12 +64,21 @@ test("Firebase deployment remains staging-only across every workflow", async () 
     assert.doesNotMatch(source, /--project (?:"[^"]*prod[^"]*"|[^\s]*prod[^\s]*)/iu);
   }
 
-  assert.equal(deploymentCommandCount, 3, "only the three ordered staging deploys may exist");
+  assert.deepEqual(deployments, [
+    ["firestore:indexes", "inputs.deployment_scope == 'full'"],
+    ['"${targets}"', null],
+    ["firestore:rules", "inputs.deployment_scope == 'full'"],
+    ["hosting:portal,hosting:exam,hosting:vendor", "inputs.deployment_scope == 'full'"],
+  ]);
 });
 
 test("manual dispatch and tracked Firebase aliases expose no production promotion input", async () => {
   const workflow = await readFile(`${workflowsDirectory}/${stagingWorkflowName}`, "utf8");
-  assert.deepEqual(workflowDispatchInputs(workflow), ["deploy_staging", "staging_project_id"]);
+  const inputs = yaml.load(workflow).on.workflow_dispatch.inputs;
+  assert.deepEqual(Object.keys(inputs).sort(), ["deploy_staging", "deployment_scope", "staging_project_id", "worker_revision"]);
+  assert.deepEqual(inputs.deployment_scope.options, ["workers", "full"]);
+  assert.equal(inputs.deployment_scope.default, "workers");
+  assert.equal(inputs.deploy_staging.default, false);
 
   const firebaseRc = JSON.parse(await readFile(`${repositoryRoot}/.firebaserc`, "utf8"));
   assert.equal(firebaseRc.projects.default, "parabolic-dev");
